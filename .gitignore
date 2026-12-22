@@ -1,0 +1,27 @@
+.env
+.env.*
+!.env.example
+
+# Node.js / React / API Gateway
+node_modules/
+dist/
+build/
+
+# Python (Weather Service)
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+
+# PHP / Laravel (Subscription Service)
+vendor/
+storage/logs/*.log
+storage/framework/cache/*
+storage/framework/sessions/*
+storage/framework/views/*
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
