@@ -86,6 +86,80 @@ services:
     networks:
       - weatherwatch-net
 
+  subscription-service:
+    build: ./subscription-service
+    container_name: ww-subscription-service
+    restart: unless-stopped
+    environment:
+      APP_ENV: local
+      APP_DEBUG: "true"
+      DB_CONNECTION: mysql
+      DB_HOST: mysql
+      DB_PORT: 3306
+      DB_DATABASE: ${MYSQL_DATABASE}
+      DB_USERNAME: ${MYSQL_USER}
+      DB_PASSWORD: ${MYSQL_PASSWORD}
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USER: ${RABBITMQ_DEFAULT_USER}
+      RABBITMQ_PASS: ${RABBITMQ_DEFAULT_PASS}
+      JWT_SECRET: ${JWT_SECRET}
+    ports:
+      - "${SUBSCRIPTION_SERVICE_PORT:-8080}:8080"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - weatherwatch-net
+
+  subscription-consumer:
+    build: ./subscription-service
+    container_name: ww-subscription-consumer
+    restart: unless-stopped
+    command: php artisan weather:consume
+    environment:
+      APP_ENV: local
+      DB_CONNECTION: mysql
+      DB_HOST: mysql
+      DB_PORT: 3306
+      DB_DATABASE: ${MYSQL_DATABASE}
+      DB_USERNAME: ${MYSQL_USER}
+      DB_PASSWORD: ${MYSQL_PASSWORD}
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USER: ${RABBITMQ_DEFAULT_USER}
+      RABBITMQ_PASS: ${RABBITMQ_DEFAULT_PASS}
+      JWT_SECRET: ${JWT_SECRET}
+    depends_on:
+      mysql:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      subscription-service:
+        condition: service_started
+    networks:
+      - weatherwatch-net
+
+  api-gateway:
+    build: ./api-gateway
+    container_name: ww-api-gateway
+    restart: unless-stopped
+    environment:
+      PORT: 8000
+      JWT_SECRET: ${JWT_SECRET}
+      WEATHER_SERVICE_URL: http://weather-service:5000
+      SUBSCRIPTION_SERVICE_URL: http://subscription-service:8080
+    ports:
+      - "${API_GATEWAY_PORT:-8000}:8000"
+    depends_on:
+      weather-service:
+        condition: service_started
+      subscription-service:
+        condition: service_started
+    networks:
+      - weatherwatch-net
 
 volumes:
   mysql_data:
