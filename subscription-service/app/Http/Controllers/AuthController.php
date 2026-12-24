@@ -18,7 +18,8 @@ class AuthController extends Controller
             'iat' => time(),
             'exp' => time() + (60 * 60 * 24), // 24 jam
         ];
-        return JWT::encode($payload, env('JWT_SECRET', 'default_secret_change_me'), 'HS256');
+        $secret = env('JWT_SECRET') ?: getenv('JWT_SECRET') ?: 'weatherwatch_super_secret_jwt_key_2026_minimal_32_chars';
+        return JWT::encode($payload, $secret, 'HS256');
     }
 
     public function register(Request $request)

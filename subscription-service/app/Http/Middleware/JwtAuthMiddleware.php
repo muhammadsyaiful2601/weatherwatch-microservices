@@ -17,7 +17,7 @@ class JwtAuthMiddleware
         }
 
         $token = substr($header, 7);
-        $secret = env('JWT_SECRET', 'default_secret_change_me');
+        $secret = env('JWT_SECRET') ?: getenv('JWT_SECRET') ?: 'weatherwatch_super_secret_jwt_key_2026_minimal_32_chars';
 
         try {
             $decoded = JWT::decode($token, new Key($secret, 'HS256'));

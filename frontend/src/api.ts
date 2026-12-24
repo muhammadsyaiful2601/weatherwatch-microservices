@@ -30,7 +30,7 @@ export async function apiFetch(path: string, options: RequestInit = {}) {
   const res = await fetch(`${API_URL}${path}`, { ...options, headers });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.error || data.detail || `Request failed (${res.status})`);
-  }
+  throw new Error(data.message || data.error || data.detail || `Request failed (${res.status})`);
+}
   return data;
 }
