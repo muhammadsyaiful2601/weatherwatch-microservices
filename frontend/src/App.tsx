@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { apiFetch, clearAuth, getUser, setAuth } from './api';
+import WeatherGlobe from './components/WeatherGlobe';
 import './App.css';
 
 interface ForecastItem {
@@ -194,7 +195,7 @@ export default function App() {
   }
 
   useEffect(() => {
-    loadWeather('Padang');
+    loadWeather('Padang', -0.9471, 100.4172);
     if (user) loadUserData();
   }, []);
 
@@ -264,50 +265,57 @@ export default function App() {
         {error && <div className="alert-error">{error}</div>}
 
         {weather && (
-          <section className="weather-card">
-            <div className="weather-grid">
-              <div className="weather-main">
-                <div className="location-row">
-                  <span className="location">{weather.location}</span>
-                  {weather.is_stale && (
-                    <span className="badge-stale">Data Terakhir (Cache Fallback)</span>
-                  )}
-                </div>
-
-                <div className="temp-row">
-                  <div className="temp">{Math.round(weather.temperature)}°C</div>
-                  <div className="condition-block">
-                    <div className="condition">
-                      {getWeatherIcon(weather.condition)} {weather.condition}
+          <div className="hero-grid">
+            <section className="globe-card" aria-label="Peta lokasi cuaca">
+              <WeatherGlobe weather={weather} favorites={favorites} onSelectLocation={loadWeather} />
+            </section>
+            <section className="weather-column">
+              <section className="weather-card">
+                <div className="weather-grid">
+                  <div className="weather-main">
+                    <div className="location-row">
+                      <span className="location">{weather.location}</span>
+                      {weather.is_stale && (
+                        <span className="badge-stale">Data Terakhir (Cache Fallback)</span>
+                      )}
                     </div>
-                    <div className="updated-at">
-                      Diperbarui: {new Date(weather.updated_at).toLocaleString('id-ID')}
+
+                    <div className="temp-row">
+                      <div className="temp">{Math.round(weather.temperature)}°C</div>
+                      <div className="condition-block">
+                        <div className="condition">
+                          {getWeatherIcon(weather.condition)} {weather.condition}
+                        </div>
+                        <div className="updated-at">
+                          Diperbarui: {new Date(weather.updated_at).toLocaleString('id-ID')}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="weather-stats">
+                      <div className="stat-chip">
+                        Kelembapan <strong>{weather.humidity}%</strong>
+                      </div>
+                      <div className="stat-chip">
+                        Angin <strong>{weather.wind_speed} km/j</strong>
+                      </div>
                     </div>
                   </div>
-                </div>
 
-                <div className="weather-stats">
-                  <div className="stat-chip">
-                    Kelembapan <strong>{weather.humidity}%</strong>
-                  </div>
-                  <div className="stat-chip">
-                    Angin <strong>{weather.wind_speed} km/j</strong>
+                  <div className="weather-actions">
+                    <button className="btn btn-light" onClick={handleRefresh} disabled={loading}>
+                      {loading ? 'Memuat...' : 'Refresh Data'}
+                    </button>
+                    {user && (
+                      <button className="btn btn-ghost-dark" onClick={handleSaveFavorite}>
+                        + Simpan Favorit
+                      </button>
+                    )}
                   </div>
                 </div>
-              </div>
-
-              <div className="weather-actions">
-                <button className="btn btn-light" onClick={handleRefresh} disabled={loading}>
-                  {loading ? 'Memuat...' : 'Refresh Data'}
-                </button>
-                {user && (
-                  <button className="btn btn-ghost-dark" onClick={handleSaveFavorite}>
-                    + Simpan Favorit
-                  </button>
-                )}
-              </div>
-            </div>
-          </section>
+              </section>
+            </section>
+          </div>
         )}
 
         {weather?.forecast?.length ? (
