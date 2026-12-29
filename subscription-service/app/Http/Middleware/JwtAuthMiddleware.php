@@ -12,12 +12,12 @@ class JwtAuthMiddleware
     public function handle(Request $request, Closure $next)
     {
         $header = $request->header('Authorization', '');
-        if (!str_starts_with($header, 'Bearer ')) {
+        if (!preg_match('/^Bearer\s+(\S+)$/i', trim($header), $matches)) {
             return response()->json(['error' => 'Token JWT tidak ditemukan'], 401);
         }
 
-        $token = substr($header, 7);
-        $secret = env('JWT_SECRET') ?: getenv('JWT_SECRET') ?: 'weatherwatch_super_secret_jwt_key_2026_minimal_32_chars';
+        $token = $matches[1];
+        $secret = config('jwt.secret');
 
         try {
             $decoded = JWT::decode($token, new Key($secret, 'HS256'));

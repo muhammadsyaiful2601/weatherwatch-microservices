@@ -3,13 +3,20 @@ const cors = require('cors');
 const axios = require('axios');
 const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
+const fs = require('node:fs');
+const path = require('node:path');
 
 const app = express();
 app.use(cors());
 app.use(express.json());
 
 const PORT = process.env.PORT || 8000;
-const JWT_SECRET = process.env.JWT_SECRET || 'default_secret_change_me';
+const rootEnvPath = path.resolve(__dirname, '../../.env');
+if (typeof process.loadEnvFile === 'function' && fs.existsSync(rootEnvPath)) {
+  process.loadEnvFile(rootEnvPath);
+}
+const JWT_SECRET =
+  process.env.JWT_SECRET || 'weatherwatch_super_secret_jwt_key_2026_minimal_32_chars';
 const WEATHER_SERVICE_URL = process.env.WEATHER_SERVICE_URL || 'http://weather-service:5000';
 const SUBSCRIPTION_SERVICE_URL = process.env.SUBSCRIPTION_SERVICE_URL || 'http://subscription-service:8080';
 
@@ -90,10 +97,11 @@ app.use((req, res, next) => {
 // --- JWT Auth Middleware ---
 function requireAuth(req, res, next) {
   const authHeader = req.headers.authorization || '';
-  if (!authHeader.startsWith('Bearer ')) {
+  const bearerMatch = authHeader.match(/^Bearer\s+(\S+)$/i);
+  if (!bearerMatch) {
     return res.status(401).json({ error: 'Token JWT diperlukan' });
   }
-  const token = authHeader.slice(7);
+  const token = bearerMatch[1];
   try {
     req.user = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] });
     next();
@@ -117,8 +125,9 @@ async function forwardRequest(serviceKey, targetUrl, req, res, retries = 1, time
     'X-Request-ID': req.requestId,
     'Content-Type': 'application/json',
   };
-  if (req.headers.authorization) {
-    headers.Authorization = req.headers.authorization;
+  const authorization = req.get('Authorization');
+  if (authorization) {
+    headers.Authorization = authorization;
   }
 
   let lastError;

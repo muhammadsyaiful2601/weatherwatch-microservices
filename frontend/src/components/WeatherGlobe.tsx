@@ -8,7 +8,7 @@ export interface GlobeWeather {
   longitude: number;
   temperature: number;
   condition: string;
-  is_stale: boolean;
+  is_stale?: boolean;
 }
 
 export interface GlobeFavorite {
@@ -50,6 +50,14 @@ function conditionColor(condition: string, isStale: boolean): string {
 
 const escapeHtml = (s: string) =>
   s.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
+
+function createMarkerElement(marker: Marker): HTMLElement {
+  const element = document.createElement('span');
+  element.className = 'globe-marker-glow';
+  element.style.setProperty('--marker-color', marker.color);
+  element.setAttribute('aria-label', `${marker.location}: ${marker.label}`);
+  return element;
+}
 
 export default function WeatherGlobe({ weather, favorites, onSelectLocation }: Props) {
   const globeRef = useRef<GlobeMethods | undefined>(undefined);
@@ -95,6 +103,47 @@ export default function WeatherGlobe({ weather, favorites, onSelectLocation }: P
     return () => observer.disconnect();
   }, []);
 
+  useEffect(() => {
+    const el = boxRef.current;
+    if (!el) return;
+
+    let frame = 0;
+    let progress = 0;
+    let target = 0;
+    let disposed = false;
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const updateTarget = () => {
+      const scrollable = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+      target = Math.min(1, Math.max(0, window.scrollY / scrollable));
+      if (reduced) {
+        progress = target;
+        el.style.setProperty('--globe-progress', String(progress));
+      }
+    };
+    const animate = () => {
+      if (disposed || reduced) return;
+      progress += (target - progress) * 0.1;
+      if (Math.abs(target - progress) < 0.001) progress = target;
+      el.style.setProperty('--globe-progress', String(progress));
+      if (progress !== target) frame = requestAnimationFrame(animate);
+    };
+    const onScroll = () => {
+      updateTarget();
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(animate);
+    };
+
+    updateTarget();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('resize', updateTarget);
+    return () => {
+      disposed = true;
+      cancelAnimationFrame(frame);
+      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('resize', updateTarget);
+    };
+  }, []);
+
   // Fly-to setiap koordinat kota aktif berubah
   const lat = weather?.latitude;
   const lng = weather?.longitude;
@@ -123,7 +172,7 @@ export default function WeatherGlobe({ weather, favorites, onSelectLocation }: P
         location: weather.location,
         lat: weather.latitude,
         lng: weather.longitude,
-        color: conditionColor(weather.condition, weather.is_stale),
+        color: conditionColor(weather.condition, Boolean(weather.is_stale)),
         active: true,
         label: `${Math.round(weather.temperature)}°C, ${weather.condition}${
           weather.is_stale ? ' (data cache)' : ''
@@ -133,10 +182,8 @@ export default function WeatherGlobe({ weather, favorites, onSelectLocation }: P
     return list;
   }, [weather, favorites]);
 
-  const rings = useMemo(
-    () => (reducedMotion ? [] : markers.filter((m) => m.active)),
-    [markers, reducedMotion],
-  );
+  const favoriteMarkers = useMemo(() => markers.filter((marker) => !marker.active), [markers]);
+  const activeMarkers = useMemo(() => markers.filter((marker) => marker.active), [markers]);
 
   const handleReady = () => {
     const globe = globeRef.current;
@@ -158,12 +205,12 @@ export default function WeatherGlobe({ weather, favorites, onSelectLocation }: P
           globeMaterial={material}
           showGraticules
           showAtmosphere
-          atmosphereColor="#60a5fa"
-          atmosphereAltitude={0.12}
-          pointsData={markers}
+          atmosphereColor="#7dd3fc"
+          atmosphereAltitude={0.14}
+          pointsData={favoriteMarkers}
           pointColor="color"
-          pointAltitude={(d) => ((d as Marker).active ? 0.12 : 0.05)}
-          pointRadius={(d) => ((d as Marker).active ? 0.7 : 0.5)}
+          pointAltitude={0.05}
+          pointRadius={0.16}
           pointLabel={(d) => {
             const m = d as Marker;
             return `<div class="globe-tip"><strong>${escapeHtml(m.location)}</strong><br>${escapeHtml(m.label)}</div>`;
@@ -172,11 +219,11 @@ export default function WeatherGlobe({ weather, favorites, onSelectLocation }: P
             const m = d as Marker;
             if (!m.active) onSelectLocation(m.location, m.lat, m.lng);
           }}
-          ringsData={rings}
-          ringColor={(d: object) => (d as Marker).color}
-          ringMaxRadius={4}
-          ringPropagationSpeed={1.5}
-          ringRepeatPeriod={1200}
+          htmlElementsData={activeMarkers}
+          htmlLat="lat"
+          htmlLng="lng"
+          htmlAltitude={0.025}
+          htmlElement={(d) => createMarkerElement(d as Marker)}
         />
       )}
     </div>
