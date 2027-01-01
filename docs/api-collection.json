@@ -1,0 +1,724 @@
+{
+  "info": {
+    "_postman_id": "weatherwatch-uas-rpl-msa01-group-c",
+    "name": "WeatherWatch API - UAS RPL-MSA01 (Group C)",
+    "description": "Koleksi API dokumentasi untuk WeatherWatch (Group C - Weather Monitoring & Subscription System).\n\n## Base URL\n- Semua request aplikasi melalui API Gateway: `http://localhost:8000`\n- Weather Service langsung (health only): `http://localhost:5000`\n- Subscription Service langsung (health only): `http://localhost:8080`\n\n## Autentikasi\nRoute `/api/favorites` dan `/api/notifications` membutuhkan header `Authorization: Bearer <token>`. Token didapat dari Register/Login (HS256, berlaku 24 jam). Script test pada Login otomatis mengisi variable `token`.\n\n## Format Error\n- API Gateway: `{ \"error\": \"...\", \"request_id\": \"...\" }`\n- Weather Service (FastAPI): `{ \"detail\": \"...\" }`\n- Subscription Service (Laravel): `{ \"error\": \"...\" }` atau `{ \"message\": \"...\", \"errors\": {...} }`\n\n## Alur Uji Cepat\n1. Jalankan Login (token tersimpan otomatis).\n2. Jalankan Simpan Favorit dengan `is_subscribed: true`.\n3. Jalankan Manual Refresh Cuaca untuk lokasi yang sama (mis. `city=Padang&lat=-0.9471&lon=100.4172`).\n4. Tunggu ±1 detik, jalankan Daftar Notifikasi, lalu Tandai Notifikasi Dibaca.\n\nData contoh pada body memakai kredensial dummy; ganti email/password saat mencoba.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "1. Health & Observability",
+      "item": [
+        {
+          "name": "Gateway Health",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/health",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "health"
+              ]
+            },
+            "description": "Cek status API Gateway beserta state circuit breaker (weather & subscription). Respons 200: `{ \"status\": \"ok\", \"service\": \"api-gateway\", \"breakers\": { ... } }`."
+          },
+          "response": []
+        },
+        {
+          "name": "Gateway Stats",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/health/stats",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "health",
+                "stats"
+              ]
+            },
+            "description": "Statistik observability API Gateway: total request, failed request, retry, circuit open rejects, serta detail breaker."
+          },
+          "response": []
+        },
+        {
+          "name": "Weather Service Health (direct)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url_direct_weather}}/health",
+              "host": [
+                "{{base_url_direct_weather}}"
+              ],
+              "path": [
+                "health"
+              ]
+            },
+            "description": "Health check langsung ke weather-service (port 5000). Catatan: seluruh akses aplikasi tetap melalui API Gateway."
+          },
+          "response": []
+        },
+        {
+          "name": "Subscription Service Health (direct)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url_direct_subscription}}/api/health",
+              "host": [
+                "{{base_url_direct_subscription}}"
+              ],
+              "path": [
+                "api",
+                "health"
+              ]
+            },
+            "description": "Health check langsung ke subscription-service (port 8080). Tanpa autentikasi."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "2. Weather Service (Public)",
+      "item": [
+        {
+          "name": "Cari Lokasi",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/weather/search?q=Padang",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "weather",
+                "search"
+              ],
+              "query": [
+                {
+                  "key": "q",
+                  "value": "Padang",
+                  "description": "Nama lokasi minimal 2 karakter"
+                }
+              ]
+            },
+            "description": "Mencari lokasi memakai Open-Meteo Geocoding API (tanpa autentikasi). Respons 200: `{ \"query\": \"Padang\", \"results\": [{ \"name\", \"admin1\", \"country\", \"latitude\", \"longitude\" }] }`. Bisa gagal 503 jika layanan geocoding eksternal tidak tersedia."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('memiliki array results', () => pm.expect(json.results).to.be.an('array'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Cuaca Saat Ini (nama kota)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/weather/current?city=Padang",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "weather",
+                "current"
+              ],
+              "query": [
+                {
+                  "key": "city",
+                  "value": "Padang",
+                  "description": "Nama kota (default Padang, minimal 2 karakter)"
+                }
+              ]
+            },
+            "description": "Mengambil cuaca terkini + prakiraan 5 hari tanpa login. Jika latitude/longitude tidak dikirim, weather-service akan melakukan geocoding terlebih dahulu. Respons 200 berisi `location, latitude, longitude, temperature, humidity, wind_speed, condition, forecast[], updated_at, is_stale`. Saat API eksternal gagal, service mengembalikan data cache terakhir dengan `is_stale: true`."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "['location','temperature','humidity','condition','forecast'].forEach(k => pm.expect(json).to.have.property(k));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Cuaca Saat Ini (koordinat)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/weather/current?city=Padang&lat=-0.9471&lon=100.4172",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "weather",
+                "current"
+              ],
+              "query": [
+                {
+                  "key": "city",
+                  "value": "Padang"
+                },
+                {
+                  "key": "lat",
+                  "value": "-0.9471"
+                },
+                {
+                  "key": "lon",
+                  "value": "100.4172"
+                }
+              ]
+            },
+            "description": "Mengambil cuaca terkini langsung berdasarkan koordinat sehingga melewati tahap geocoding. Dipakai landing page untuk lokasi awal (Padang). Parameter `city` dipakai sebagai label lokasi."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('ada forecast 5 hari', () => pm.expect(json.forecast.length).to.equal(5));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Manual Refresh Cuaca",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/weather/refresh?city=Padang&lat=-0.9471&lon=100.4172",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "weather",
+                "refresh"
+              ],
+              "query": [
+                {
+                  "key": "city",
+                  "value": "Padang"
+                },
+                {
+                  "key": "lat",
+                  "value": "-0.9471"
+                },
+                {
+                  "key": "lon",
+                  "value": "100.4172"
+                }
+              ]
+            },
+            "description": "Memaksa weather-service mengambil data terbaru dari Open-Meteo, menyimpannya ke MongoDB, dan mem-publish event `weather.updated` ke RabbitMQ. Event diproses subscription-consumer menjadi notifikasi bagi pemilik favorite dengan `is_subscribed = true` yang lokasinya cocok. Tidak membutuhkan JWT."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('data baru (bukan stale)', () => pm.expect(json.is_stale).to.not.equal(true));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "3. Auth",
+      "item": [
+        {
+          "name": "Register",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/auth/register",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "register"
+              ]
+            },
+            "description": "Mendaftarkan user baru. Password di-hash dengan bcrypt (cost 12). Respons 201: `{ \"user\": { \"id\", \"name\", \"email\" }, \"token\": \"<JWT HS256>\" }`. Token otomatis disimpan ke collection variable `token` oleh script test.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Demo User\",\n  \"email\": \"demo@example.com\",\n  \"password\": \"Password123\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 201', () => pm.response.to.have.status(201));",
+                  "const json = pm.response.json();",
+                  "if (json.token) pm.collectionVariables.set('token', json.token);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/auth/login",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "login"
+              ]
+            },
+            "description": "Login user terdaftar dan mendapatkan JWT (berlaku 24 jam). Respons 200: `{ \"user\": {...}, \"token\": \"...\" }`; kredensial salah menghasilkan 401 `{ \"error\": \"Email atau password salah\" }`. Token otomatis disimpan ke variable `token`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"demo@example.com\",\n  \"password\": \"Password123\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('token diterima', () => pm.expect(json.token).to.be.a('string'));",
+                  "pm.collectionVariables.set('token', json.token);"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "4. Favorites (JWT)",
+      "item": [
+        {
+          "name": "Daftar Favorit",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/favorites",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "favorites"
+              ]
+            },
+            "description": "Menampilkan semua lokasi favorit milik user yang sedang login (butuh header `Authorization: Bearer <token>`). Respons 200 berupa array favorite; 401 jika token tidak ada/tidak valid."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "pm.test('array', () => pm.expect(pm.response.json()).to.be.an('array'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Simpan Favorit / Langganan",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/favorites",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "favorites"
+              ]
+            },
+            "description": "Menyimpan lokasi favorit (atau memperbarui jika `user_id + location` sudah ada). `is_subscribed: true` berarti user berlangganan notifikasi untuk lokasi ini. Respons 201 berisi objek favorite; `id` disimpan ke variable `favorite_id`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"location\": \"Padang, Indonesia\",\n  \"latitude\": -0.9471,\n  \"longitude\": 100.4172,\n  \"is_subscribed\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 201', () => pm.response.to.have.status(201));",
+                  "const json = pm.response.json();",
+                  "if (json.id) pm.collectionVariables.set('favorite_id', String(json.id));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Toggle Langganan",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/favorites/{{favorite_id}}/toggle",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "favorites",
+                "{{favorite_id}}",
+                "toggle"
+              ],
+              "variable": [
+                {
+                  "key": "favorite_id",
+                  "value": "{{favorite_id}}",
+                  "description": "ID favorite hasil request Simpan Favorit"
+                }
+              ]
+            },
+            "description": "Membalik status `is_subscribed` favorite milik user (berlangganan <-> dijeda). Hanya favorite milik user yang token-nya dipakai yang dapat diubah. Respons 200 berisi favorite yang sudah diperbarui."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "pm.test('punya is_subscribed boolean', () => pm.expect(pm.response.json().is_subscribed).to.be.a('boolean'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Hapus Favorit",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/favorites/{{favorite_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "favorites",
+                "{{favorite_id}}"
+              ],
+              "variable": [
+                {
+                  "key": "favorite_id",
+                  "value": "{{favorite_id}}",
+                  "description": "ID favorite yang akan dihapus"
+                }
+              ]
+            },
+            "description": "Menghapus lokasi favorit milik user. Respons 200: `{ \"message\": \"Lokasi favorit dihapus\" }`."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "5. Notifications (JWT)",
+      "item": [
+        {
+          "name": "Daftar Notifikasi",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/notifications",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "notifications"
+              ]
+            },
+            "description": "Menampilkan maksimal 50 notifikasi terbaru milik user (diurutkan `created_at` desc). Notifikasi dibuat oleh consumer dari event `weather.updated` untuk favorite yang berlangganan. Respons 200 berupa array notifikasi (`id, location, title, message, payload, is_read, created_at`)."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "if (Array.isArray(json) && json.length > 0) pm.collectionVariables.set('notification_id', String(json[0].id));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Tandai Notifikasi Dibaca",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/notifications/{{notification_id}}/read",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "notifications",
+                "{{notification_id}}",
+                "read"
+              ],
+              "variable": [
+                {
+                  "key": "notification_id",
+                  "value": "{{notification_id}}",
+                  "description": "ID notifikasi milik user"
+                }
+              ]
+            },
+            "description": "Menandai notifikasi milik user sebagai sudah dibaca (`is_read = true`). Respons 200 berisi objek notifikasi terbaru."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "pm.test('is_read true', () => pm.expect(pm.response.json().is_read).to.equal(true));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "6. Keamanan / Error 401",
+      "item": [
+        {
+          "name": "Akses Terproteksi Tanpa Token",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/favorites",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "favorites"
+              ]
+            },
+            "description": "Contoh respons 401 saat endpoint terproteksi dipanggil tanpa header Authorization. Respons: `{ \"error\": \"Token JWT diperlukan\" }`."
+          },
+          "response": []
+        },
+        {
+          "name": "Akses Terproteksi Token Tidak Valid",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer invalid.token.value",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/favorites",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "favorites"
+              ]
+            },
+            "description": "Contoh respons 401 saat token JWT tidak valid/kedaluwarsa. Respons: `{ \"error\": \"Token JWT tidak valid atau kedaluwarsa\" }`."
+          },
+          "response": []
+        }
+      ]
+    }
+  ],
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "http://localhost:8000",
+      "type": "string"
+    },
+    {
+      "key": "base_url_direct_weather",
+      "value": "http://localhost:5000",
+      "type": "string"
+    },
+    {
+      "key": "base_url_direct_subscription",
+      "value": "http://localhost:8080",
+      "type": "string"
+    },
+    {
+      "key": "token",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "favorite_id",
+      "value": "1",
+      "type": "string"
+    },
+    {
+      "key": "notification_id",
+      "value": "1",
+      "type": "string"
+    }
+  ]
+}
