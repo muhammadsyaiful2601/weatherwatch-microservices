@@ -62,15 +62,20 @@ export default function App() {
   const [user, setUser] = useState(getUser());
   const [weather, setWeather] = useState<WeatherData | null>(null);
   const [loading, setLoading] = useState(false);
+  const [loadingLabel, setLoadingLabel] = useState('');
   const [error, setError] = useState('');
+  const [scrolled, setScrolled] = useState(() => window.scrollY > 24);
 
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<SearchResult[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [searchMessage, setSearchMessage] = useState('');
 
   const [showAuth, setShowAuth] = useState(false);
   const [isRegister, setIsRegister] = useState(false);
   const [authForm, setAuthForm] = useState({ name: '', email: '', password: '' });
   const [authError, setAuthError] = useState('');
+  const [authBusy, setAuthBusy] = useState(false);
 
   const [favorites, setFavorites] = useState<Favorite[]>([]);
   const [favoriteSaving, setFavoriteSaving] = useState(false);
@@ -78,6 +83,7 @@ export default function App() {
 
   async function loadWeather(city = 'Padang', lat?: number, lon?: number) {
     setLoading(true);
+    setLoadingLabel(city);
     setError('');
     try {
       const params = new URLSearchParams({ city });
@@ -91,12 +97,14 @@ export default function App() {
       setError(e.message);
     } finally {
       setLoading(false);
+      setLoadingLabel('');
     }
   }
 
   async function handleRefresh() {
     if (!weather) return;
     setLoading(true);
+    setLoadingLabel(weather.location);
     setError('');
     try {
       const params = new URLSearchParams({
@@ -113,17 +121,33 @@ export default function App() {
       setError(e.message);
     } finally {
       setLoading(false);
+      setLoadingLabel('');
     }
   }
 
   async function handleSearch(e: React.FormEvent) {
     e.preventDefault();
-    if (query.trim().length < 2) return;
+    const q = query.trim();
+    if (q.length < 2) {
+      setResults([]);
+      setSearchMessage('Ketik minimal 2 karakter untuk mencari lokasi.');
+      return;
+    }
+    setSearching(true);
+    setSearchMessage('');
     try {
-      const data = await apiFetch(`/api/weather/search?q=${encodeURIComponent(query)}`);
-      setResults(data.results || []);
+      const data = await apiFetch(`/api/weather/search?q=${encodeURIComponent(q)}`);
+      const nextResults = data.results || [];
+      setResults(nextResults);
+      if (nextResults.length === 0) {
+        setSearchMessage('Lokasi tidak ditemukan. Coba nama kota lain.');
+      }
     } catch (e: any) {
+      setResults([]);
+      setSearchMessage('');
       setError(e.message);
+    } finally {
+      setSearching(false);
     }
   }
 
@@ -142,7 +166,9 @@ export default function App() {
 
   async function handleAuthSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (authBusy) return;
     setAuthError('');
+    setAuthBusy(true);
     try {
       const endpoint = isRegister ? '/api/auth/register' : '/api/auth/login';
       const data = await apiFetch(endpoint, {
@@ -156,6 +182,8 @@ export default function App() {
       loadUserData();
     } catch (e: any) {
       setAuthError(e.message);
+    } finally {
+      setAuthBusy(false);
     }
   }
 
@@ -248,8 +276,19 @@ export default function App() {
   }
 
   async function handleToggleFavorite(id: number) {
-    await apiFetch(`/api/favorites/${id}/toggle`, { method: 'PATCH' });
-    loadUserData();
+    if (!ensureFavoriteSession()) return;
+    setError('');
+    try {
+      await apiFetch(`/api/favorites/${id}/toggle`, { method: 'PATCH' });
+      loadUserData();
+    } catch (requestError) {
+      const message = logFavoriteRequestError('mengubah langganan', requestError);
+      if (requestError instanceof ApiRequestError && requestError.status === 401) {
+        handleExpiredSession();
+      } else {
+        setError(`Gagal mengubah langganan: ${message}`);
+      }
+    }
   }
 
   async function handleDeleteFavorite(id: number) {
@@ -272,13 +311,31 @@ export default function App() {
   }
 
   async function handleReadNotification(id: number) {
-    await apiFetch(`/api/notifications/${id}/read`, { method: 'PATCH' });
-    loadUserData();
+    setError('');
+    try {
+      await apiFetch(`/api/notifications/${id}/read`, { method: 'PATCH' });
+      loadUserData();
+    } catch (requestError) {
+      const message = requestError instanceof ApiRequestError
+        ? requestError.message
+        : requestError instanceof Error ? requestError.message : 'Kesalahan jaringan atau server';
+      if (requestError instanceof ApiRequestError && requestError.status === 401) {
+        handleExpiredSession();
+      } else {
+        setError(`Gagal menandai notifikasi: ${message}`);
+      }
+    }
   }
 
   useEffect(() => {
     loadWeather('Padang', -0.9471, 100.4172);
     if (user) loadUserData();
+  }, []);
+
+  useEffect(() => {
+    const onScroll = () => setScrolled(window.scrollY > 24);
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
   }, []);
 
   const unreadCount = notifications.filter((n) => !n.is_read).length;
@@ -293,7 +350,7 @@ export default function App() {
         <WeatherGlobe weather={weather} favorites={favorites} onSelectLocation={loadWeather} />
       </div>
 
-      <nav className="navbar">
+      <nav className={`navbar${scrolled ? ' is-scrolled' : ''}`}>
         <div className="navbar-inner">
           <div className="brand">
             <div className="brand-dot" aria-hidden="true">W</div>
@@ -317,15 +374,27 @@ export default function App() {
       </nav>
 
       <div className="search-wrapper">
-        <form onSubmit={handleSearch} className="search-bar">
+        <form onSubmit={handleSearch} className="search-bar" role="search">
           <span className="search-icon" aria-hidden="true">⌕</span>
           <input
             type="text"
             placeholder="Cari kota atau lokasi..."
+            aria-label="Cari kota atau lokasi"
+            autoComplete="off"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              if (searchMessage) setSearchMessage('');
+            }}
           />
-          <button type="submit" className="btn btn-primary">Cari</button>
+          <button type="submit" className="btn btn-primary" disabled={searching}>
+            {searching ? (
+              <>
+                <span className="spinner spinner-dark" aria-hidden="true" />
+                Mencari...
+              </>
+            ) : 'Cari'}
+          </button>
         </form>
         {results.length > 0 && (
           <div className="search-results">
@@ -336,9 +405,10 @@ export default function App() {
                 className="result-item"
                 onClick={() => {
                   const label = [item.name, item.country].filter(Boolean).join(', ');
-                  loadWeather(label, item.latitude, item.longitude);
                   setResults([]);
+                  setSearchMessage('');
                   setQuery('');
+                  loadWeather(label, item.latitude, item.longitude);
                 }}
               >
                 <strong>{item.name}</strong>
@@ -347,13 +417,18 @@ export default function App() {
             ))}
           </div>
         )}
+        {results.length === 0 && searchMessage && (
+          <div className="search-results search-message" role="status">
+            {searchMessage}
+          </div>
+        )}
       </div>
       {error && <div className="alert-error global-error">{error}</div>}
 
       <main className="page-content">
         <section className="hero-section">
           {weather ? (
-            <section className="weather-copy" aria-label="Cuaca saat ini">
+            <section className="weather-copy" aria-label="Cuaca saat ini" aria-busy={loading}>
               <div className="eyebrow"><span className="live-dot" /> CUACA SAAT INI</div>
               <div className="location-row">
                 <h1 className="location">{weather.location}</h1>
@@ -365,12 +440,24 @@ export default function App() {
                 <div className="stat-chip"><span>Kelembapan</span><strong>{weather.humidity}%</strong></div>
                 <div className="stat-chip"><span>Angin</span><strong>{weather.wind_speed} km/j</strong></div>
               </div>
-              <div className="updated-at">
-                Diperbarui {new Date(weather.updated_at).toLocaleString('id-ID')}
+              <div className="updated-at" role="status" aria-live="polite">
+                {loading ? (
+                  <>
+                    <span className="spinner" aria-hidden="true" />
+                    Memuat cuaca {loadingLabel || weather.location}...
+                  </>
+                ) : (
+                  <>Diperbarui {new Date(weather.updated_at).toLocaleString('id-ID')}</>
+                )}
               </div>
               <div className="weather-actions">
                 <button className="btn btn-light" onClick={handleRefresh} disabled={loading}>
-                  {loading ? 'Memuat...' : 'Segarkan data'}
+                  {loading ? (
+                    <>
+                      <span className="spinner spinner-dark" aria-hidden="true" />
+                      Memuat...
+                    </>
+                  ) : 'Segarkan data'}
                 </button>
                 {user && (
                   <button
@@ -378,13 +465,21 @@ export default function App() {
                     onClick={handleSaveFavorite}
                     disabled={favoriteSaving || currentWeatherIsFavorite}
                   >
-                    {favoriteSaving ? 'Menyimpan...' : currentWeatherIsFavorite ? 'Tersimpan' : '+ Simpan Favorit'}
+                    {favoriteSaving ? (
+                      <>
+                        <span className="spinner" aria-hidden="true" />
+                        Menyimpan...
+                      </>
+                    ) : currentWeatherIsFavorite ? 'Tersimpan' : '+ Simpan Favorit'}
                   </button>
                 )}
               </div>
             </section>
           ) : (
-            <div className="weather-copy loading-copy">{loading ? 'Mengambil cuaca Padang...' : 'Cuaca belum tersedia.'}</div>
+            <div className="weather-copy loading-copy" role="status" aria-live="polite">
+              <span className="spinner" aria-hidden="true" />
+              <span>{loading ? `Mengambil cuaca ${loadingLabel || 'Padang'}...` : 'Cuaca belum tersedia.'}</span>
+            </div>
           )}
           <div className="scroll-cue"><span /> GULIR UNTUK MENJELAJAHI</div>
         </section>
@@ -396,20 +491,25 @@ export default function App() {
               <h2 className="section-title">Prakiraan 5 Hari Ke Depan</h2>
             </div>
             {weather?.forecast?.length ? (
-              <div className="forecast-grid">
-                {weather.forecast.map((day) => (
-                  <div key={day.date} className="forecast-card">
-                    <div className="day">{new Date(day.date).toLocaleDateString('id-ID', {
-                      weekday: 'short', day: 'numeric', month: 'short',
-                    })}</div>
-                    <div className="f-icon">{getWeatherIcon(day.condition)}</div>
-                    <div className="f-temp">{Math.round(day.temp_max)}°</div>
-                    <div className="f-range">Rendah {Math.round(day.temp_min)}°</div>
-                    <div className="f-cond">{day.condition}</div>
-                    <div className="f-rain">Peluang hujan {day.rain_probability}%</div>
-                  </div>
-                ))}
-              </div>
+              <>
+                <div className="swipe-hint" aria-hidden="true">
+                  Geser kartu untuk melihat hari lain <span>→</span>
+                </div>
+                <div className="forecast-grid" tabIndex={0} aria-label="Prakiraan 5 hari, geser ke samping untuk melihat hari lain">
+                  {weather.forecast.map((day) => (
+                    <div key={day.date} className="forecast-card">
+                      <div className="day">{new Date(day.date).toLocaleDateString('id-ID', {
+                        weekday: 'short', day: 'numeric', month: 'short',
+                      })}</div>
+                      <div className="f-icon">{getWeatherIcon(day.condition)}</div>
+                      <div className="f-temp">{Math.round(day.temp_max)}°</div>
+                      <div className="f-range">Rendah {Math.round(day.temp_min)}°</div>
+                      <div className="f-cond">{day.condition}</div>
+                      <div className="f-rain">Peluang hujan {day.rain_probability}%</div>
+                    </div>
+                  ))}
+                </div>
+              </>
             ) : (
               <p className="muted">Prakiraan cuaca akan tampil setelah data lokasi tersedia.</p>
             )}
@@ -432,14 +532,29 @@ export default function App() {
                 <p className="muted">Belum ada lokasi favorit. Klik &apos;+ Simpan Favorit&apos; di bagian atas untuk memantau kota ini.</p>
               ) : favorites.map((fav) => (
                 <div key={fav.id} className="list-row">
-                  <button type="button" className="link-btn" onClick={() => loadWeather(fav.location, fav.latitude, fav.longitude)}>
-                    {fav.location}
-                  </button>
-                  <div className="row-actions">
-                    <button type="button" className="btn btn-sm" onClick={() => handleToggleFavorite(fav.id)}>
-                      {fav.is_subscribed ? 'Berlangganan' : 'Dijeda'}
+                  <div className="favorite-info">
+                    <button type="button" className="link-btn" onClick={() => loadWeather(fav.location, fav.latitude, fav.longitude)}>
+                      {fav.location}
                     </button>
-                    <button type="button" className="btn btn-sm btn-danger" onClick={() => handleDeleteFavorite(fav.id)}>
+                    <span className={`subscription-pill ${fav.is_subscribed ? 'is-active' : 'is-paused'}`}>
+                      {fav.is_subscribed ? 'Langganan aktif' : 'Langganan dijeda'}
+                    </span>
+                  </div>
+                  <div className="row-actions">
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => handleToggleFavorite(fav.id)}
+                      aria-label={`${fav.is_subscribed ? 'Jeda' : 'Aktifkan'} langganan ${fav.location}`}
+                    >
+                      {fav.is_subscribed ? 'Jeda' : 'Aktifkan'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-danger"
+                      onClick={() => handleDeleteFavorite(fav.id)}
+                      aria-label={`Hapus favorit ${fav.location}`}
+                    >
                       Hapus
                     </button>
                   </div>
@@ -482,8 +597,8 @@ export default function App() {
 
       {showAuth && (
         <div className="modal-backdrop">
-          <div className="modal">
-            <h3>{isRegister ? 'Daftar Akun' : 'Masuk ke WeatherWatch'}</h3>
+          <div className="modal" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+            <h3 id="auth-title">{isRegister ? 'Daftar Akun' : 'Masuk ke WeatherWatch'}</h3>
             <p className="muted">Masuk untuk menyimpan lokasi favorit dan notifikasi cuaca.</p>
             {authError && <div className="alert-error" style={{ marginTop: 12 }}>{authError}</div>}
             <form onSubmit={handleAuthSubmit} className="auth-form">
@@ -491,6 +606,7 @@ export default function App() {
                 <input
                   required
                   placeholder="Nama lengkap"
+                  autoComplete="name"
                   value={authForm.name}
                   onChange={(e) => setAuthForm({ ...authForm, name: e.target.value })}
                 />
@@ -499,6 +615,7 @@ export default function App() {
                 required
                 type="email"
                 placeholder="Email"
+                autoComplete="email"
                 value={authForm.email}
                 onChange={(e) => setAuthForm({ ...authForm, email: e.target.value })}
               />
@@ -506,11 +623,17 @@ export default function App() {
                 required
                 type="password"
                 placeholder="Password"
+                autoComplete={isRegister ? 'new-password' : 'current-password'}
                 value={authForm.password}
                 onChange={(e) => setAuthForm({ ...authForm, password: e.target.value })}
               />
-              <button type="submit" className="btn btn-primary">
-                {isRegister ? 'Daftar' : 'Masuk'}
+              <button type="submit" className="btn btn-primary" disabled={authBusy}>
+                {authBusy ? (
+                  <>
+                    <span className="spinner spinner-dark" aria-hidden="true" />
+                    Memproses...
+                  </>
+                ) : (isRegister ? 'Daftar' : 'Masuk')}
               </button>
             </form>
             <div className="modal-footer">
