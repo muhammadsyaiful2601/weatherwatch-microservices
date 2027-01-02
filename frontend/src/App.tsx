@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { apiFetch, ApiRequestError, clearAuth, getToken, getUser, setAuth } from './api';
+import { formatShortCoords, reverseGeocode } from './reverseGeocode';
 import WeatherGlobe from './components/WeatherGlobe';
 import './App.css';
 
@@ -58,6 +59,25 @@ function getWeatherIcon(condition: string) {
   return '🌤️';
 }
 
+function highlightMatch(text: string, query: string) {
+  const tokens = query.trim().split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return text;
+  const pattern = tokens
+    .map((token) => token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .join('|');
+  const parts = text.split(new RegExp(`(${pattern})`, 'gi'));
+  return parts.map((part, index) =>
+    index % 2 === 1 ? (
+      <mark key={index} className="suggestion-match">{part}</mark>
+    ) : part
+  );
+}
+
+function suggestionSubtitle(item: SearchResult) {
+  const region = [item.admin1, item.country].filter(Boolean).join(', ');
+  return region || formatShortCoords(item.latitude, item.longitude);
+}
+
 export default function App() {
   const [user, setUser] = useState(getUser());
   const [weather, setWeather] = useState<WeatherData | null>(null);
@@ -70,6 +90,8 @@ export default function App() {
   const [results, setResults] = useState<SearchResult[]>([]);
   const [searching, setSearching] = useState(false);
   const [searchMessage, setSearchMessage] = useState('');
+  const [suggestOpen, setSuggestOpen] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(-1);
 
   const [showAuth, setShowAuth] = useState(false);
   const [isRegister, setIsRegister] = useState(false);
@@ -81,7 +103,24 @@ export default function App() {
   const [favoriteSaving, setFavoriteSaving] = useState(false);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
 
+  const weatherRequestRef = useRef(0);
+  const weatherAbortRef = useRef<AbortController | null>(null);
+  const searchWrapperRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const suggestAbortRef = useRef<AbortController | null>(null);
+  const suggestTimerRef = useRef<number | null>(null);
+
+  function beginWeatherRequest() {
+    const requestId = weatherRequestRef.current + 1;
+    weatherRequestRef.current = requestId;
+    weatherAbortRef.current?.abort();
+    const controller = new AbortController();
+    weatherAbortRef.current = controller;
+    return { requestId, controller };
+  }
+
   async function loadWeather(city = 'Padang', lat?: number, lon?: number) {
+    const { requestId, controller } = beginWeatherRequest();
     setLoading(true);
     setLoadingLabel(city);
     setError('');
@@ -91,18 +130,59 @@ export default function App() {
         params.set('lat', String(lat));
         params.set('lon', String(lon));
       }
-      const data = await apiFetch(`/api/weather/current?${params}`);
+      const data = await apiFetch<WeatherData>(`/api/weather/current?${params}`, {
+        signal: controller.signal,
+      });
+      if (weatherRequestRef.current !== requestId) return;
       setWeather(data);
     } catch (e: any) {
+      if (weatherRequestRef.current !== requestId || e?.name === 'AbortError') return;
       setError(e.message);
     } finally {
-      setLoading(false);
-      setLoadingLabel('');
+      if (weatherRequestRef.current === requestId) {
+        setLoading(false);
+        setLoadingLabel('');
+      }
+    }
+  }
+
+  async function loadWeatherAtPoint(clickLat: number, clickLng: number) {
+    if (!Number.isFinite(clickLat) || !Number.isFinite(clickLng)) return;
+    const { requestId, controller } = beginWeatherRequest();
+    const lat = Number(clickLat.toFixed(4));
+    const lon = Number(clickLng.toFixed(4));
+    setLoading(true);
+    setLoadingLabel('lokasi terpilih');
+    setError('');
+    try {
+      const label = await reverseGeocode(lat, lon, controller.signal);
+      if (weatherRequestRef.current !== requestId) return;
+      setLoadingLabel(label);
+
+      const params = new URLSearchParams({
+        city: label,
+        lat: String(lat),
+        lon: String(lon),
+      });
+      const data = await apiFetch<WeatherData>(`/api/weather/current?${params}`, {
+        signal: controller.signal,
+      });
+      if (weatherRequestRef.current !== requestId) return;
+      setWeather(data);
+    } catch (e: any) {
+      if (weatherRequestRef.current !== requestId || e?.name === 'AbortError') return;
+      setError(e?.message || 'Gagal memuat cuaca titik ini');
+    } finally {
+      if (weatherRequestRef.current === requestId) {
+        setLoading(false);
+        setLoadingLabel('');
+      }
     }
   }
 
   async function handleRefresh() {
-    if (!weather) return;
+    if (!weather || loading) return;
+    const { requestId, controller } = beginWeatherRequest();
     setLoading(true);
     setLoadingLabel(weather.location);
     setError('');
@@ -112,43 +192,172 @@ export default function App() {
         lat: String(weather.latitude),
         lon: String(weather.longitude),
       });
-      const data = await apiFetch(`/api/weather/refresh?${params}`, { method: 'POST' });
+      const data = await apiFetch(`/api/weather/refresh?${params}`, {
+        method: 'POST',
+        signal: controller.signal,
+      });
+      if (weatherRequestRef.current !== requestId) return;
       setWeather(data);
       if (user) {
         setTimeout(() => loadUserData(), 800);
       }
     } catch (e: any) {
+      if (weatherRequestRef.current !== requestId || e?.name === 'AbortError') return;
       setError(e.message);
     } finally {
-      setLoading(false);
-      setLoadingLabel('');
+      if (weatherRequestRef.current === requestId) {
+        setLoading(false);
+        setLoadingLabel('');
+      }
     }
   }
 
-  async function handleSearch(e: React.FormEvent) {
-    e.preventDefault();
-    const q = query.trim();
-    if (q.length < 2) {
+  function cancelSuggestions() {
+    if (suggestTimerRef.current !== null) {
+      window.clearTimeout(suggestTimerRef.current);
+      suggestTimerRef.current = null;
+    }
+    suggestAbortRef.current?.abort();
+    suggestAbortRef.current = null;
+  }
+
+  function closeSuggestions() {
+    cancelSuggestions();
+    setSearching(false);
+    setSuggestOpen(false);
+    setActiveIndex(-1);
+  }
+
+  function runSuggestSearch(term: string) {
+    cancelSuggestions();
+    const controller = new AbortController();
+    suggestAbortRef.current = controller;
+    setSearching(true);
+    setActiveIndex(-1);
+    apiFetch<{ results?: SearchResult[] }>(
+      `/api/weather/search?q=${encodeURIComponent(term)}`,
+      { signal: controller.signal },
+    )
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        const nextResults = (data.results || []).slice(0, 6);
+        setResults(nextResults);
+        setSearchMessage(nextResults.length === 0 ? 'Lokasi tidak ditemukan' : '');
+        setSuggestOpen(true);
+      })
+      .catch((e: any) => {
+        if (controller.signal.aborted || e?.name === 'AbortError') return;
+        setResults([]);
+        setSearchMessage('Gagal memuat prediksi lokasi. Coba lagi.');
+        setSuggestOpen(true);
+      })
+      .finally(() => {
+        if (suggestAbortRef.current === controller) {
+          suggestAbortRef.current = null;
+          setSearching(false);
+        }
+      });
+  }
+
+  function handleQueryChange(value: string) {
+    setQuery(value);
+    cancelSuggestions();
+    setActiveIndex(-1);
+    const term = value.trim();
+    if (term.length < 2) {
+      setSearching(false);
       setResults([]);
-      setSearchMessage('Ketik minimal 2 karakter untuk mencari lokasi.');
+      setSearchMessage('');
+      setSuggestOpen(false);
       return;
     }
     setSearching(true);
     setSearchMessage('');
-    try {
-      const data = await apiFetch(`/api/weather/search?q=${encodeURIComponent(q)}`);
-      const nextResults = data.results || [];
-      setResults(nextResults);
-      if (nextResults.length === 0) {
-        setSearchMessage('Lokasi tidak ditemukan. Coba nama kota lain.');
+    setResults([]);
+    setSuggestOpen(true);
+    suggestTimerRef.current = window.setTimeout(() => {
+      suggestTimerRef.current = null;
+      runSuggestSearch(term);
+    }, 300);
+  }
+
+  function handleClearSearch() {
+    closeSuggestions();
+    setQuery('');
+    setResults([]);
+    setSearchMessage('');
+    searchInputRef.current?.focus();
+  }
+
+  function selectSuggestion(item: SearchResult) {
+    closeSuggestions();
+    setResults([]);
+    setSearchMessage('');
+    setQuery(item.name);
+    const label = [item.name, item.country].filter(Boolean).join(', ');
+    loadWeather(label, item.latitude, item.longitude);
+  }
+
+  function handleSearchKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (e.key === 'ArrowDown') {
+      if (query.trim().length < 2) return;
+      e.preventDefault();
+      if (!suggestOpen) {
+        if (results.length > 0) {
+          setSuggestOpen(true);
+          return;
+        }
+        setResults([]);
+        setSearchMessage('');
+        setSuggestOpen(true);
+        runSuggestSearch(query.trim());
+        return;
       }
-    } catch (e: any) {
+      if (results.length === 0) return;
+      setActiveIndex((index) => (index + 1) % results.length);
+    } else if (e.key === 'ArrowUp') {
+      if (!suggestOpen || results.length === 0) return;
+      e.preventDefault();
+      setActiveIndex((index) => (index <= 0 ? results.length - 1 : index - 1));
+    } else if (e.key === 'Enter') {
+      if (suggestOpen && results.length > 0) {
+        e.preventDefault();
+        const index = activeIndex >= 0 && activeIndex < results.length ? activeIndex : 0;
+        selectSuggestion(results[index]);
+      }
+    } else if (e.key === 'Escape') {
+      if (!suggestOpen && !searching) return;
+      e.preventDefault();
+      closeSuggestions();
       setResults([]);
       setSearchMessage('');
-      setError(e.message);
-    } finally {
-      setSearching(false);
     }
+  }
+
+  function handleSearchSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    const q = query.trim();
+    if (q.length < 2) {
+      closeSuggestions();
+      setResults([]);
+      setSearchMessage('Ketik minimal 2 karakter untuk mencari lokasi.');
+      setSuggestOpen(true);
+      return;
+    }
+    if (suggestOpen && results.length > 0) {
+      const index = activeIndex >= 0 && activeIndex < results.length ? activeIndex : 0;
+      selectSuggestion(results[index]);
+      return;
+    }
+    setResults([]);
+    setSearchMessage('');
+    setSuggestOpen(true);
+    runSuggestSearch(q);
+  }
+
+  function handleSearchBlur(e: React.FocusEvent<HTMLDivElement>) {
+    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+    closeSuggestions();
   }
 
   async function loadUserData() {
@@ -332,6 +541,35 @@ export default function App() {
     if (user) loadUserData();
   }, []);
 
+  useEffect(() => () => {
+    weatherAbortRef.current?.abort();
+    if (suggestTimerRef.current !== null) window.clearTimeout(suggestTimerRef.current);
+    suggestAbortRef.current?.abort();
+  }, []);
+
+  useEffect(() => {
+    if (!suggestOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (searchWrapperRef.current?.contains(event.target as Node)) return;
+      if (suggestTimerRef.current !== null) {
+        window.clearTimeout(suggestTimerRef.current);
+        suggestTimerRef.current = null;
+      }
+      suggestAbortRef.current?.abort();
+      suggestAbortRef.current = null;
+      setSearching(false);
+      setSuggestOpen(false);
+      setActiveIndex(-1);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => document.removeEventListener('pointerdown', onPointerDown);
+  }, [suggestOpen]);
+
+  useEffect(() => {
+    if (!suggestOpen || activeIndex < 0) return;
+    document.getElementById(`suggestion-${activeIndex}`)?.scrollIntoView({ block: 'nearest' });
+  }, [activeIndex, suggestOpen]);
+
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 24);
     window.addEventListener('scroll', onScroll, { passive: true });
@@ -347,7 +585,12 @@ export default function App() {
     <div className="app-shell">
       <div className="star-field" aria-hidden="true" />
       <div className="globe-layer" aria-label="Globe cuaca interaktif">
-        <WeatherGlobe weather={weather} favorites={favorites} onSelectLocation={loadWeather} />
+        <WeatherGlobe
+          weather={weather}
+          favorites={favorites}
+          onSelectLocation={loadWeather}
+          onGlobeClick={loadWeatherAtPoint}
+        />
       </div>
 
       <nav className={`navbar${scrolled ? ' is-scrolled' : ''}`}>
@@ -373,53 +616,107 @@ export default function App() {
         </div>
       </nav>
 
-      <div className="search-wrapper">
-        <form onSubmit={handleSearch} className="search-bar" role="search">
+      <div
+        className="search-wrapper"
+        ref={searchWrapperRef}
+        onBlur={handleSearchBlur}
+      >
+        <form onSubmit={handleSearchSubmit} className="search-bar" role="search">
           <span className="search-icon" aria-hidden="true">⌕</span>
-          <input
-            type="text"
-            placeholder="Cari kota atau lokasi..."
-            aria-label="Cari kota atau lokasi"
-            autoComplete="off"
-            value={query}
-            onChange={(e) => {
-              setQuery(e.target.value);
-              if (searchMessage) setSearchMessage('');
-            }}
-          />
-          <button type="submit" className="btn btn-primary" disabled={searching}>
-            {searching ? (
-              <>
-                <span className="spinner spinner-dark" aria-hidden="true" />
-                Mencari...
-              </>
-            ) : 'Cari'}
+          <div className="search-field">
+            <input
+              ref={searchInputRef}
+              type="text"
+              placeholder="Cari kota atau lokasi..."
+              aria-label="Cari kota atau lokasi"
+              role="combobox"
+              aria-autocomplete="list"
+              aria-expanded={suggestOpen}
+              aria-controls="search-suggestions"
+              aria-activedescendant={
+                suggestOpen && activeIndex >= 0 ? `suggestion-${activeIndex}` : undefined
+              }
+              autoComplete="off"
+              value={query}
+              onChange={(e) => handleQueryChange(e.target.value)}
+              onKeyDown={handleSearchKeyDown}
+            />
+            {searching && (
+              <span
+                className="search-inline-spinner spinner"
+                role="status"
+                aria-label="Memuat prediksi lokasi"
+              />
+            )}
+            {query && (
+              <button
+                type="button"
+                className="search-clear"
+                aria-label="Hapus pencarian"
+                onClick={handleClearSearch}
+              >
+                ×
+              </button>
+            )}
+          </div>
+          <button type="submit" className="btn btn-primary">
+            Cari
           </button>
         </form>
-        {results.length > 0 && (
-          <div className="search-results">
-            {results.map((item, idx) => (
-              <button
-                key={idx}
-                type="button"
-                className="result-item"
-                onClick={() => {
-                  const label = [item.name, item.country].filter(Boolean).join(', ');
-                  setResults([]);
-                  setSearchMessage('');
-                  setQuery('');
-                  loadWeather(label, item.latitude, item.longitude);
-                }}
+        {suggestOpen && (
+          <div
+            className="search-results"
+            id="search-suggestions"
+            role="listbox"
+            aria-label="Prediksi lokasi"
+          >
+            {searching && results.length === 0 ? (
+              <div className="search-message search-dropdown-status" role="status">
+                Mencari lokasi...
+              </div>
+            ) : results.length > 0 ? (
+              results.map((item, idx) => (
+                <button
+                  key={`${item.name}-${item.latitude}-${item.longitude}-${idx}`}
+                  id={`suggestion-${idx}`}
+                  type="button"
+                  role="option"
+                  aria-selected={idx === activeIndex}
+                  className={`result-item${idx === activeIndex ? ' is-active' : ''}`}
+                  onMouseEnter={() => setActiveIndex(idx)}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => selectSuggestion(item)}
+                >
+                  <svg
+                    className="suggestion-pin"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.6"
+                    aria-hidden="true"
+                  >
+                    <path
+                      d="M12 21s7-5.6 7-11a7 7 0 1 0-14 0c0 5.4 7 11 7 11Z"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                    <circle cx="12" cy="10" r="2.5" />
+                  </svg>
+                  <span className="suggestion-content">
+                    <strong>{highlightMatch(item.name, query)}</strong>
+                    <span className="suggestion-sub">{suggestionSubtitle(item)}</span>
+                  </span>
+                </button>
+              ))
+            ) : searchMessage ? (
+              <div
+                className="search-message search-dropdown-status"
+                role="status"
+                aria-live="polite"
               >
-                <strong>{item.name}</strong>
-                <span>{[item.admin1, item.country].filter(Boolean).join(', ')}</span>
-              </button>
-            ))}
-          </div>
-        )}
-        {results.length === 0 && searchMessage && (
-          <div className="search-results search-message" role="status">
-            {searchMessage}
+                {searchMessage}
+              </div>
+            ) : null}
           </div>
         )}
       </div>
@@ -428,7 +725,12 @@ export default function App() {
       <main className="page-content">
         <section className="hero-section">
           {weather ? (
-            <section className="weather-copy" aria-label="Cuaca saat ini" aria-busy={loading}>
+            <section
+              key={`${weather.location}-${weather.updated_at}`}
+              className="weather-copy"
+              aria-label="Cuaca saat ini"
+              aria-busy={loading}
+            >
               <div className="eyebrow"><span className="live-dot" /> CUACA SAAT INI</div>
               <div className="location-row">
                 <h1 className="location">{weather.location}</h1>

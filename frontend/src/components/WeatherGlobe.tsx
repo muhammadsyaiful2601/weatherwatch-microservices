@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import Globe, { type GlobeMethods } from 'react-globe.gl';
 import * as THREE from 'three';
 
@@ -22,6 +22,7 @@ interface Props {
   weather: GlobeWeather | null;
   favorites: GlobeFavorite[];
   onSelectLocation: (location: string, lat: number, lon: number) => void;
+  onGlobeClick: (lat: number, lon: number) => void;
 }
 
 interface Marker {
@@ -37,6 +38,8 @@ interface Marker {
 const TEXTURE_URL = `${import.meta.env.BASE_URL}textures/earth.jpg`;
 const PADANG = { lat: -0.9471, lng: 100.4172 };
 const FAVORITE_COLOR = '#ffffff';
+// Radius bola three-globe; dipakai untuk raycast klik permukaan globe
+const GLOBE_RADIUS = 100;
 
 function conditionColor(condition: string, isStale: boolean): string {
   if (isStale) return '#f97316';
@@ -59,9 +62,20 @@ function createMarkerElement(marker: Marker): HTMLElement {
   return element;
 }
 
-export default function WeatherGlobe({ weather, favorites, onSelectLocation }: Props) {
+export default function WeatherGlobe({
+  weather,
+  favorites,
+  onSelectLocation,
+  onGlobeClick,
+}: Props) {
   const globeRef = useRef<GlobeMethods | undefined>(undefined);
   const boxRef = useRef<HTMLDivElement>(null);
+  const pointerDownRef = useRef<{
+    x: number;
+    y: number;
+    time: number;
+    pointerId: number;
+  } | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [ready, setReady] = useState(false);
 
@@ -144,13 +158,16 @@ export default function WeatherGlobe({ weather, favorites, onSelectLocation }: P
     };
   }, []);
 
-  // Fly-to setiap koordinat kota aktif berubah
-  const lat = weather?.latitude;
-  const lng = weather?.longitude;
+  // Fly-to setiap koordinat lokasi aktif berubah
+  const focusLat = weather?.latitude;
+  const focusLng = weather?.longitude;
   useEffect(() => {
-    if (!ready || lat === undefined || lng === undefined) return;
-    globeRef.current?.pointOfView({ lat, lng, altitude: 1.7 }, reducedMotion ? 0 : 1400);
-  }, [ready, lat, lng, reducedMotion]);
+    if (!ready || focusLat === undefined || focusLng === undefined) return;
+    globeRef.current?.pointOfView(
+      { lat: focusLat, lng: focusLng, altitude: 1.7 },
+      reducedMotion ? 0 : 1400,
+    );
+  }, [ready, focusLat, focusLng, reducedMotion]);
 
   const markers = useMemo<Marker[]>(() => {
     const list: Marker[] = [];
@@ -193,8 +210,64 @@ export default function WeatherGlobe({ weather, favorites, onSelectLocation }: P
     setReady(true);
   };
 
+  const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    pointerDownRef.current = {
+      x: event.clientX,
+      y: event.clientY,
+      time: performance.now(),
+      pointerId: event.pointerId,
+    };
+  };
+
+  const handlePointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const down = pointerDownRef.current;
+    pointerDownRef.current = null;
+    if (!down || event.button !== 0 || down.pointerId !== event.pointerId) return;
+    // Abaikan drag rotasi globe dan tekanan lama
+    if (performance.now() - down.time > 700) return;
+    if (Math.hypot(event.clientX - down.x, event.clientY - down.y) > 6) return;
+
+    const canvas = boxRef.current?.querySelector('canvas');
+    const camera = globeRef.current?.camera();
+    if (!canvas || !camera) return;
+    const rect = canvas.getBoundingClientRect();
+    if (
+      event.clientX < rect.left ||
+      event.clientX > rect.right ||
+      event.clientY < rect.top ||
+      event.clientY > rect.bottom
+    ) {
+      return;
+    }
+
+    // Hitung koordinat globe dari posisi visual canvas (yang diskalakan CSS).
+    const ndc = new THREE.Vector2(
+      ((event.clientX - rect.left) / rect.width) * 2 - 1,
+      -(((event.clientY - rect.top) / rect.height) * 2 - 1),
+    );
+    const raycaster = new THREE.Raycaster();
+    raycaster.setFromCamera(ndc, camera);
+    const hit = new THREE.Vector3();
+    const sphere = new THREE.Sphere(new THREE.Vector3(), GLOBE_RADIUS);
+    if (!raycaster.ray.intersectSphere(sphere, hit)) return;
+
+    const lat = 90 - (Math.acos(hit.y / GLOBE_RADIUS) * 180) / Math.PI;
+    const theta = Math.atan2(hit.z, hit.x);
+    const lng = 90 - (theta * 180) / Math.PI - (theta < -Math.PI / 2 ? 360 : 0);
+    onGlobeClick(lat, lng);
+  };
+
   return (
-    <div className="globe-box" ref={boxRef}>
+    <div
+      className="globe-box"
+      ref={boxRef}
+      onPointerDown={handlePointerDown}
+      onPointerUp={handlePointerUp}
+      onPointerCancel={() => {
+        pointerDownRef.current = null;
+      }}
+    >
       {size.width > 0 && (
         <Globe
           ref={globeRef}
